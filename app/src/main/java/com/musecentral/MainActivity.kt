@@ -5,10 +5,15 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
+import android.text.InputType
 import android.view.View
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.ActivityResult
@@ -28,7 +33,8 @@ class MainActivity : AppCompatActivity() {
         val id: String,
         var name: String,
         val profile: String,
-        var status: String
+        var status: String,
+        var proxy: ProxySettings = ProxySettings()
     )
 
     private lateinit var textEmptyAccounts: TextView
@@ -167,6 +173,17 @@ class MainActivity : AppCompatActivity() {
         }
         card.addView(statusView)
 
+        val proxyView = TextView(this).apply {
+            text = if (account.proxy.isConfigured()) {
+                "Proxy: Aktif (${account.proxy.describe()})"
+            } else {
+                "Proxy: Nonaktif"
+            }
+            setTextColor(ContextCompat.getColor(context, R.color.textPrimary))
+            textSize = 13f
+        }
+        card.addView(proxyView)
+
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, (12 * density).toInt(), 0, 0)
@@ -206,6 +223,23 @@ class MainActivity : AppCompatActivity() {
         row.addView(deleteButton)
 
         card.addView(row)
+
+        val proxyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, (8 * density).toInt(), 0, 0)
+        }
+        val proxyButton = Button(this).apply {
+            text = "Atur Proxy"
+            isAllCaps = false
+            setTextColor(ContextCompat.getColor(context, R.color.textPrimary))
+            backgroundTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(context, R.color.surface)
+            )
+            setOnClickListener { showProxyDialog(account) }
+        }
+        proxyRow.addView(proxyButton)
+        card.addView(proxyRow)
+
         return card
     }
 
@@ -257,6 +291,126 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showProxyDialog(account: Account) {
+        val density = resources.displayMetrics.density
+        val pad = (20 * density).toInt()
+        val current = account.proxy
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+
+        val enableSwitch = Switch(this).apply {
+            text = "Proxy aktif"
+            isChecked = current.enabled
+            setTextColor(ContextCompat.getColor(context, R.color.textPrimary))
+        }
+        container.addView(enableSwitch)
+
+        val typeLabel = TextView(this).apply {
+            text = "Tipe proxy"
+            setTextColor(ContextCompat.getColor(context, R.color.textPrimary))
+        }
+        container.addView(typeLabel)
+
+        val typeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf(ProxySettings.TYPE_HTTP, ProxySettings.TYPE_HTTPS)
+            )
+            setSelection(if (current.type == ProxySettings.TYPE_HTTPS) 1 else 0)
+        }
+        container.addView(typeSpinner)
+
+        val hostInput = EditText(this).apply {
+            hint = "Host / IP proxy"
+            setText(current.host)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        container.addView(hostInput)
+
+        val portInput = EditText(this).apply {
+            hint = "Port (mis. 8080)"
+            if (current.port > 0) {
+                setText(current.port.toString())
+            }
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        container.addView(portInput)
+
+        val userInput = EditText(this).apply {
+            hint = "Username (boleh kosong)"
+            setText(current.username)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        container.addView(userInput)
+
+        val passInput = EditText(this).apply {
+            hint = "Password (boleh kosong)"
+            setText(current.password)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        container.addView(passInput)
+
+        val note = TextView(this).apply {
+            text = "Password tersimpan terenkripsi di perangkat. Proxy diterapkan " +
+                "saat akun ini dibuka dan dibersihkan saat akun ditutup."
+            setTextColor(ContextCompat.getColor(context, R.color.accentBlue))
+            textSize = 12f
+        }
+        container.addView(note)
+
+        val scroll = ScrollView(this).apply { addView(container) }
+
+        fun readSettings(): ProxySettings = ProxySettings(
+            enabled = enableSwitch.isChecked,
+            type = typeSpinner.selectedItem?.toString() ?: ProxySettings.TYPE_HTTP,
+            host = hostInput.text.toString().trim(),
+            port = portInput.text.toString().trim().toIntOrNull() ?: 0,
+            username = userInput.text.toString().trim(),
+            password = passInput.text.toString()
+        )
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Proxy — ${account.name}")
+            .setView(scroll)
+            .setPositiveButton("Simpan") { _, _ ->
+                val settings = readSettings()
+                if (settings.enabled && !settings.isConfigured()) {
+                    Toast.makeText(
+                        this,
+                        "Proxy aktif tapi host/port belum valid — periksa lagi.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setPositiveButton
+                }
+                account.proxy = settings
+                saveAccounts()
+                renderAccounts()
+                Toast.makeText(this, "Pengaturan proxy disimpan", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Tes Koneksi", null)
+            .setNegativeButton("Batal", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                val settings = readSettings().copy(enabled = true)
+                Toast.makeText(this, "Menguji koneksi proxy...", Toast.LENGTH_SHORT).show()
+                ProxyTester.test(this@MainActivity, settings) { message ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        message,
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+        dialog.show()
+    }
+
     private fun saveAccounts() {
         val array = JSONArray()
         for (account in accounts) {
@@ -266,6 +420,15 @@ class MainActivity : AppCompatActivity() {
                     .put(KEY_NAME, account.name)
                     .put(KEY_PROFILE, account.profile)
                     .put(KEY_STATUS, account.status)
+                    .put(ProxySettings.KEY_ON, account.proxy.enabled)
+                    .put(ProxySettings.KEY_TYPE, account.proxy.type)
+                    .put(ProxySettings.KEY_HOST, account.proxy.host)
+                    .put(ProxySettings.KEY_PORT, account.proxy.port)
+                    .put(ProxySettings.KEY_USER, account.proxy.username)
+                    .put(
+                        ProxySettings.KEY_PASS,
+                        ProxyCrypto.encrypt(account.proxy.password)
+                    )
             )
         }
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -292,7 +455,17 @@ class MainActivity : AppCompatActivity() {
                 }
                 val name = item.optString(KEY_NAME, "Akun")
                 val status = item.optString(KEY_STATUS, BrowserActivity.STATUS_ACTIVE)
-                accounts.add(Account(id, name, profile, status))
+                val proxy = ProxySettings(
+                    enabled = item.optBoolean(ProxySettings.KEY_ON, false),
+                    type = item.optString(ProxySettings.KEY_TYPE, ProxySettings.TYPE_HTTP),
+                    host = item.optString(ProxySettings.KEY_HOST, ""),
+                    port = item.optInt(ProxySettings.KEY_PORT, 0),
+                    username = item.optString(ProxySettings.KEY_USER, ""),
+                    password = ProxyCrypto.decrypt(
+                        item.optString(ProxySettings.KEY_PASS, "")
+                    )
+                )
+                accounts.add(Account(id, name, profile, status, proxy))
             }
         } catch (e: JSONException) {
             accounts.clear()
