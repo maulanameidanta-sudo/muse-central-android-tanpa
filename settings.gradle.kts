@@ -13,7 +13,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MUSE CENTRAL"
+rootProject.name = "muse-central"
 
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
