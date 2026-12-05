@@ -13,7 +13,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = ("kotlin-android-template")
+rootProject.name = "MUSE CENTRAL"
 
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
