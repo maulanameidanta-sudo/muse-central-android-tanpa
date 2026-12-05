@@ -81,6 +81,7 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/textEmptyAccounts"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
@@ -90,6 +91,13 @@
             android:text="Belum ada akun Muse AI.\nTambahkan akun pertamamu."
             android:textColor="@color/textSecondary"
             android:textSize="14sp" />
+
+    <LinearLayout
+        android:id="@+id/layoutAccounts"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical" />
+
 
         <Button
             android:id="@+id/buttonAddAccount"
