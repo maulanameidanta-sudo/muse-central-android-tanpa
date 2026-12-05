@@ -6,12 +6,15 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.HttpAuthHandler
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.webkit.ProfileStore
@@ -31,6 +34,34 @@ class BrowserActivity : AppCompatActivity() {
     private var accountSaved: Boolean = false
     private var detectedStatus: String? = null
     private var proxySettings: ProxySettings = ProxySettings()
+
+    // Callback unggah file milik halaman web (tombol lampiran Muse.ai).
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = fileChooserCallback
+        fileChooserCallback = null
+        if (callback == null) {
+            return@registerForActivityResult
+        }
+        if (result.resultCode != Activity.RESULT_OK) {
+            // Pengguna membatalkan pemilihan file.
+            callback.onReceiveValue(null)
+            return@registerForActivityResult
+        }
+        val data = result.data
+        val uris: Array<Uri>? = when {
+            data?.clipData != null -> {
+                val clip = data.clipData!!
+                Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+            }
+            data?.data != null -> arrayOf(data.data!!)
+            else -> null
+        }
+        callback.onReceiveValue(uris)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -125,6 +156,38 @@ class BrowserActivity : AppCompatActivity() {
                     handler.proceed(proxySettings.username, proxySettings.password)
                 } else {
                     super.onReceivedHttpAuthRequest(view, handler, host, realm)
+                }
+            }
+        }
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                // Batalkan callback lama yang belum terjawab, sesuai kontrak WebView.
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = filePathCallback
+                val intent = try {
+                    fileChooserParams?.createIntent()
+                } catch (e: RuntimeException) {
+                    null
+                } ?: Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(
+                        Intent.EXTRA_MIME_TYPES,
+                        arrayOf("image/*", "video/*", "application/pdf", "text/*")
+                    )
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+                return try {
+                    fileChooserLauncher.launch(intent)
+                    true
+                } catch (e: RuntimeException) {
+                    fileChooserCallback = null
+                    filePathCallback?.onReceiveValue(null)
+                    false
                 }
             }
         }
@@ -255,6 +318,8 @@ class BrowserActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        fileChooserCallback?.onReceiveValue(null)
+        fileChooserCallback = null
         if (::webView.isInitialized) {
             try {
                 webView.stopLoading()
