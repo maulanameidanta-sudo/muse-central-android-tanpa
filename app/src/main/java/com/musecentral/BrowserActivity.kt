@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.webkit.HttpAuthHandler
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -29,6 +30,7 @@ class BrowserActivity : AppCompatActivity() {
     private var loginPromptShown: Boolean = false
     private var accountSaved: Boolean = false
     private var detectedStatus: String? = null
+    private var proxySettings: ProxySettings = ProxySettings()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,6 +39,13 @@ class BrowserActivity : AppCompatActivity() {
         accountId = intent.getStringExtra(EXTRA_ACCOUNT_ID) ?: ""
         profileName = intent.getStringExtra(EXTRA_PROFILE) ?: ""
         suggestedName = intent.getStringExtra(EXTRA_SUGGESTED_NAME) ?: ""
+
+        // Proxy milik akun ini (mode tambah akun: belum ada proxy, selalu bersih).
+        proxySettings = if (mode == MODE_OPEN) {
+            ProxySettings.loadForAccount(this, accountId)
+        } else {
+            ProxySettings()
+        }
 
         val density = resources.displayMetrics.density
         val pad = (12 * density).toInt()
@@ -100,6 +109,24 @@ class BrowserActivity : AppCompatActivity() {
                     handlePageFinished(url)
                 }
             }
+
+            override fun onReceivedHttpAuthRequest(
+                view: WebView?,
+                handler: HttpAuthHandler?,
+                host: String?,
+                realm: String?
+            ) {
+                // Hanya jawab tantangan autentikasi dari server proxy akun ini
+                // sendiri; tantangan dari situs lain tidak diberi kredensial proxy.
+                if (handler != null && proxySettings.isConfigured() &&
+                    proxySettings.username.isNotEmpty() && host != null &&
+                    host.equals(proxySettings.host, ignoreCase = true)
+                ) {
+                    handler.proceed(proxySettings.username, proxySettings.password)
+                } else {
+                    super.onReceivedHttpAuthRequest(view, handler, host, realm)
+                }
+            }
         }
         root.addView(
             webView,
@@ -124,7 +151,26 @@ class BrowserActivity : AppCompatActivity() {
                 .show()
         }
 
-        webView.loadUrl(MUSE_URL)
+        if (proxySettings.isConfigured() && !ProxyApplier.isSupported()) {
+            AlertDialog.Builder(this)
+                .setTitle("Proxy tidak didukung")
+                .setMessage(
+                    "Akun ini punya proxy aktif, tapi versi WebView di perangkat ini " +
+                        "tidak mendukung pengaturan proxy. Halaman dimuat dengan " +
+                        "koneksi normal TANPA proxy."
+                )
+                .setPositiveButton("Mengerti", null)
+                .show()
+        }
+
+        // Proxy akun ini diterapkan (atau proxy lama dibersihkan) dan ditunggu
+        // sampai benar-benar berlaku SEBELUM halaman pertama dimuat, supaya
+        // tidak ada permintaan jaringan yang memakai proxy akun sebelumnya.
+        ProxyApplier.apply(proxySettings) {
+            if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                webView.loadUrl(MUSE_URL)
+            }
+        }
     }
 
     private fun handlePageFinished(url: String) {
@@ -217,6 +263,9 @@ class BrowserActivity : AppCompatActivity() {
                 // WebView sudah berhenti; tidak ada yang perlu dibersihkan lagi.
             }
         }
+        // Proxy selalu dibersihkan saat browser akun ditutup, agar tidak ada
+        // sisa proxy yang terbawa ke akun berikutnya atau pemakaian lain.
+        ProxyApplier.clear()
         if (mode == MODE_ADD && !accountSaved && profileSupported && profileName.isNotEmpty()) {
             try {
                 ProfileStore.getInstance().deleteProfile(profileName)
