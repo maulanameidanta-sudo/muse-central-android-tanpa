@@ -1,6 +1,9 @@
 package com.musecentral
 
+import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.content.res.ColorStateList
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
@@ -8,19 +11,35 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewFeature
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
-    private data class ClaudeAccount(val name: String, val url: String)
+    private data class Account(
+        val id: String,
+        var name: String,
+        val profile: String,
+        var status: String
+    )
 
     private lateinit var textEmptyAccounts: TextView
     private lateinit var layoutAccounts: LinearLayout
-    private val accounts = mutableListOf<ClaudeAccount>()
+    private val accounts = mutableListOf<Account>()
+
+    private val browserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        handleBrowserResult(result)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,72 +52,208 @@ class MainActivity : AppCompatActivity() {
         renderAccounts()
 
         findViewById<Button>(R.id.buttonAddAccount).setOnClickListener {
-            showAddAccountDialog()
+            startAddAccount()
         }
     }
 
-    private fun showAddAccountDialog() {
-        val density = resources.displayMetrics.density
-        val pad = (20 * density).toInt()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, 0)
+    private fun startAddAccount() {
+        if (accounts.size >= MAX_ACCOUNTS) {
+            Toast.makeText(
+                this,
+                "Maksimal $MAX_ACCOUNTS akun Muse.ai",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
         }
-        val inputName = EditText(this).apply {
-            hint = "Nama akun (mis. Akun Utama)"
+        val id = UUID.randomUUID().toString().replace("-", "")
+        val intent = Intent(this, BrowserActivity::class.java).apply {
+            putExtra(BrowserActivity.EXTRA_MODE, BrowserActivity.MODE_ADD)
+            putExtra(BrowserActivity.EXTRA_ACCOUNT_ID, id)
+            putExtra(BrowserActivity.EXTRA_PROFILE, PROFILE_PREFIX + id)
+            putExtra(BrowserActivity.EXTRA_SUGGESTED_NAME, nextSuggestedName())
         }
-        val inputUrl = EditText(this).apply {
-            hint = "Alamat website Muse"
-            setText(DEFAULT_URL)
-        }
-        container.addView(inputName)
-        container.addView(inputUrl)
+        browserLauncher.launch(intent)
+    }
 
-        AlertDialog.Builder(this)
-            .setTitle("Tambah Akun Muse")
-            .setView(container)
-            .setPositiveButton("Simpan") { _, _ ->
-                val name = inputName.text.toString().trim()
-                if (name.isEmpty()) {
-                    Toast.makeText(this, "Nama akun tidak boleh kosong", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                val url = normalizeUrl(inputUrl.text.toString().trim())
-                accounts.add(ClaudeAccount(name, url))
+    private fun openAccount(account: Account) {
+        val intent = Intent(this, BrowserActivity::class.java).apply {
+            putExtra(BrowserActivity.EXTRA_MODE, BrowserActivity.MODE_OPEN)
+            putExtra(BrowserActivity.EXTRA_ACCOUNT_ID, account.id)
+            putExtra(BrowserActivity.EXTRA_PROFILE, account.profile)
+            putExtra(BrowserActivity.EXTRA_SUGGESTED_NAME, account.name)
+        }
+        browserLauncher.launch(intent)
+    }
+
+    private fun handleBrowserResult(result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK) {
+            return
+        }
+        val data = result.data ?: return
+        val mode = data.getStringExtra(BrowserActivity.EXTRA_MODE) ?: return
+        val id = data.getStringExtra(BrowserActivity.EXTRA_ACCOUNT_ID) ?: return
+        val status = data.getStringExtra(BrowserActivity.EXTRA_STATUS)
+        if (mode == BrowserActivity.MODE_ADD) {
+            val name = data.getStringExtra(BrowserActivity.EXTRA_NAME) ?: return
+            val profile = data.getStringExtra(BrowserActivity.EXTRA_PROFILE) ?: return
+            if (accounts.none { it.id == id }) {
+                accounts.add(
+                    Account(id, name, profile, status ?: BrowserActivity.STATUS_ACTIVE)
+                )
                 saveAccounts()
                 renderAccounts()
-                Toast.makeText(this, "Akun ditambahkan", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Akun \"$name\" tersimpan", Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("Batal", null)
-            .show()
+        } else if (mode == BrowserActivity.MODE_OPEN) {
+            val account = accounts.firstOrNull { it.id == id } ?: return
+            if (status != null && status != account.status) {
+                account.status = status
+                saveAccounts()
+                renderAccounts()
+            }
+        }
     }
 
-    private fun normalizeUrl(raw: String): String = when {
-        raw.isEmpty() -> DEFAULT_URL
-        raw.startsWith("http://") || raw.startsWith("https://") -> raw
-        else -> "https://$raw"
+    private fun nextSuggestedName(): String {
+        var number = accounts.size + 1
+        while (true) {
+            val candidate = "Akun " + number.toString().padStart(2, '0')
+            if (accounts.none { it.name == candidate }) {
+                return candidate
+            }
+            number++
+        }
     }
 
     private fun renderAccounts() {
         layoutAccounts.removeAllViews()
         textEmptyAccounts.visibility = if (accounts.isEmpty()) View.VISIBLE else View.GONE
+        for (account in accounts) {
+            layoutAccounts.addView(createAccountCard(account))
+        }
+    }
+
+    private fun createAccountCard(account: Account): View {
         val density = resources.displayMetrics.density
         val pad = (20 * density).toInt()
-        for (account in accounts) {
-            val card = TextView(this).apply {
-                text = account.name + "\n" + account.url
-                setTextColor(ContextCompat.getColor(context, R.color.textPrimary))
-                textSize = 15f
-                setBackgroundColor(ContextCompat.getColor(context, R.color.surfaceCard))
-                setPadding(pad, pad, pad, pad)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = (14 * density).toInt()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ContextCompat.getColor(context, R.color.surfaceCard))
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (14 * density).toInt()
+            }
+        }
+
+        val nameView = TextView(this).apply {
+            text = account.name
+            setTextColor(ContextCompat.getColor(context, R.color.textPrimary))
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        card.addView(nameView)
+
+        val statusView = TextView(this).apply {
+            text = if (account.status == BrowserActivity.STATUS_ACTIVE) {
+                "Status: Login aktif"
+            } else {
+                "Status: Perlu login lagi"
+            }
+            setTextColor(ContextCompat.getColor(context, R.color.accentBlue))
+            textSize = 13f
+        }
+        card.addView(statusView)
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, (12 * density).toInt(), 0, 0)
+        }
+
+        val openButton = Button(this).apply {
+            text = "Buka"
+            isAllCaps = false
+            setTextColor(ContextCompat.getColor(context, android.R.color.white))
+            backgroundTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(context, R.color.accentBlue)
+            )
+            setOnClickListener { openAccount(account) }
+        }
+        row.addView(openButton)
+
+        val renameButton = Button(this).apply {
+            text = "Ganti Nama"
+            isAllCaps = false
+            setTextColor(ContextCompat.getColor(context, R.color.textPrimary))
+            backgroundTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(context, R.color.surface)
+            )
+            setOnClickListener { showRenameDialog(account) }
+        }
+        row.addView(renameButton)
+
+        val deleteButton = Button(this).apply {
+            text = "Hapus"
+            isAllCaps = false
+            setTextColor(ContextCompat.getColor(context, R.color.textPrimary))
+            backgroundTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(context, R.color.surface)
+            )
+            setOnClickListener { showDeleteDialog(account) }
+        }
+        row.addView(deleteButton)
+
+        card.addView(row)
+        return card
+    }
+
+    private fun showRenameDialog(account: Account) {
+        val input = EditText(this).apply {
+            setText(account.name)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Ganti Nama Akun")
+            .setView(input)
+            .setPositiveButton("Simpan") { _, _ ->
+                val newName = input.text.toString().trim()
+                if (newName.isNotEmpty()) {
+                    account.name = newName
+                    saveAccounts()
+                    renderAccounts()
                 }
             }
-            layoutAccounts.addView(card)
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun showDeleteDialog(account: Account) {
+        AlertDialog.Builder(this)
+            .setTitle("Hapus Akun")
+            .setMessage(
+                "Hapus \"${account.name}\"? Sesi login dan data WebView akun ini " +
+                    "juga akan dihapus dari perangkat."
+            )
+            .setPositiveButton("Hapus") { _, _ ->
+                accounts.remove(account)
+                saveAccounts()
+                deleteWebViewProfile(account.profile)
+                renderAccounts()
+                Toast.makeText(this, "Akun dihapus", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun deleteWebViewProfile(profile: String) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            return
+        }
+        try {
+            ProfileStore.getInstance().deleteProfile(profile)
+        } catch (e: RuntimeException) {
+            // Profil gagal dihapus; data akun lain tidak terpengaruh.
         }
     }
 
@@ -107,8 +262,10 @@ class MainActivity : AppCompatActivity() {
         for (account in accounts) {
             array.put(
                 JSONObject()
+                    .put(KEY_ID, account.id)
                     .put(KEY_NAME, account.name)
-                    .put(KEY_URL, account.url)
+                    .put(KEY_PROFILE, account.profile)
+                    .put(KEY_STATUS, account.status)
             )
         }
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -125,7 +282,17 @@ class MainActivity : AppCompatActivity() {
             val array = JSONArray(json)
             for (i in 0 until array.length()) {
                 val item = array.getJSONObject(i)
-                accounts.add(ClaudeAccount(item.getString(KEY_NAME), item.getString(KEY_URL)))
+                var id = item.optString(KEY_ID, "")
+                if (id.isEmpty()) {
+                    id = UUID.randomUUID().toString().replace("-", "")
+                }
+                var profile = item.optString(KEY_PROFILE, "")
+                if (profile.isEmpty()) {
+                    profile = PROFILE_PREFIX + id
+                }
+                val name = item.optString(KEY_NAME, "Akun")
+                val status = item.optString(KEY_STATUS, BrowserActivity.STATUS_ACTIVE)
+                accounts.add(Account(id, name, profile, status))
             }
         } catch (e: JSONException) {
             accounts.clear()
@@ -133,10 +300,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val MAX_ACCOUNTS = 15
+        private const val PROFILE_PREFIX = "account_"
         private const val PREFS_NAME = "muse_central_accounts"
         private const val KEY_ACCOUNTS = "accounts_json"
+        private const val KEY_ID = "id"
         private const val KEY_NAME = "name"
-        private const val KEY_URL = "url"
-        private const val DEFAULT_URL = "https://claude.ai"
+        private const val KEY_PROFILE = "profile"
+        private const val KEY_STATUS = "status"
     }
 }
